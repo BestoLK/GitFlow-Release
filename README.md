@@ -2,10 +2,37 @@
 
 **A local-first Git & GitHub client for Android** built with Kotlin, Jetpack Compose and Eclipse JGit.
 
+[![GitFlow Web](https://img.shields.io/badge/GitFlow_Web-bestolk.github.io-0B0F14?style=for-the-badge&logo=googlechrome&logoColor=38BDF8)](https://bestolk.github.io/GitFlow-Release/)
+[![Release](https://img.shields.io/github/v/release/BestoLK/GitFlow-Release?style=for-the-badge&logo=github&label=release&color=34D399)](https://github.com/BestoLK/GitFlow-Release/releases/latest)
+[![License](https://img.shields.io/badge/License-Apache_2.0-FBBF24?style=for-the-badge&logo=apache&logoColor=white)](LICENSE)
+
+[![Platform](https://img.shields.io/badge/Android-8.0%2B_%28API_26%29-3DDC84?style=for-the-badge&logo=android&logoColor=white)](#tech-stack)
+[![Kotlin](https://img.shields.io/badge/Kotlin-2.4.21-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](#tech-stack)
+[![Jetpack Compose](https://img.shields.io/badge/Jetpack_Compose-Material_3-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white)](#tech-stack)
+[![JGit](https://img.shields.io/badge/JGit-6.10.0-34D399?style=for-the-badge&logo=eclipse&logoColor=white)](#tech-stack)
+
+[![Downloads](https://img.shields.io/github/downloads/BestoLK/GitFlow-Release/total?style=for-the-badge&logo=github&color=38BDF8)](https://github.com/BestoLK/GitFlow-Release/releases)
+[![Stars](https://img.shields.io/github/stars/BestoLK/GitFlow-Release?style=for-the-badge&logo=github&color=FBBF24)](https://github.com/BestoLK/GitFlow-Release/stargazers)
+[![Last commit](https://img.shields.io/github/last-commit/BestoLK/GitFlow-Release?style=for-the-badge&logo=git&color=A78BFA)](https://github.com/BestoLK/GitFlow-Release/commits/master)
+[![Telegram](https://img.shields.io/badge/Telegram-LK_TEAM-26A5E4?style=for-the-badge&logo=telegram&logoColor=white)](https://t.me/lkteammm)
+
 GitFlow stores your repositories directly on your device, encrypts credentials in the Android Keystore, needs no proprietary backend, and ships with both an approachable **Easy Mode** and a full-featured **Advanced Mode** — plus an optional bring-your-own-key AI assistant.
 
 > Made by **PRINCE LK** · **LK-TEAM INC**
 > Telegram channel: [https://t.me/lkteammm](https://t.me/lkteammm)
+
+---
+
+## 🌐 GitFlow Web
+
+Try GitFlow on the web: **[bestolk.github.io/GitFlow-Release](https://bestolk.github.io/GitFlow-Release/)**
+
+| | |
+| --- | --- |
+| 🌐 **GitFlow Web** | [https://bestolk.github.io/GitFlow-Release/](https://bestolk.github.io/GitFlow-Release/) |
+| 📦 **Latest release** | [Releases](https://github.com/BestoLK/GitFlow-Release/releases/latest) |
+| 📝 **Changelog** | [CHANGELOG.md](CHANGELOG.md) |
+| 💬 **Telegram** | [t.me/lkteammm](https://t.me/lkteammm) |
 
 ---
 
@@ -146,7 +173,8 @@ Notes:
   --tests "com.example.git.*" \
   --tests "com.example.github.*" \
   --tests "com.example.ai.*" \
-  --tests "com.example.security.*"
+  --tests "com.example.security.*" \
+  --tests "com.example.update.*"
 ```
 
 ### Releases
