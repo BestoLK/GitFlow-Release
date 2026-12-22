@@ -1,6 +1,1 @@
-{
-  "name": "GitFlow",
-  "description": "Local-first Git and GitHub client for Android with visual diffing, file/folder importing, and optional configurable AI assistant.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}
+### Clean
