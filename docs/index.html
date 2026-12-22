@@ -87,6 +87,34 @@ header{background:#0a0b0dcc;backdrop-filter:blur(14px)}
   // The repository branch is master, so repair the /blob/main/ links
   $$('a[href*="/blob/main/"]').forEach(a => a.href = a.href.replace('/blob/main/', '/blob/master/'));
 
+  // Small Markdown renderer; all text is escaped first, so release notes can't inject HTML
+  const md = src => {
+    const esc = t => t.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    const inline = t => esc(t).split(/(`[^`]+`)/).map(s => /^`.+`$/.test(s) ? `<code>${s.slice(1, -1)}</code>` :
+      s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2">$1</a>')
+       .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+       .replace(/\*([^*\s][^*]*)\*/g, '<em>$1</em>')).join('');
+    let out = '', list = '', code = false, open = '';
+    const close = () => { if (open) out += `</${open}>`; open = ''; };
+    for (const line of src.replace(/\r/g, '').split('\n')) {
+      if (line.trim().startsWith('```')) { close(); out += code ? '</pre>' : '<pre>'; code = !code; continue; }
+      if (code) { out += esc(line) + '\n'; continue; }
+      let m;
+      if ((m = line.match(/^(#{1,6})\s+(.*)/))) { close(); out += `<h4>${inline(m[2])}</h4>`; }
+      else if ((m = line.match(/^\s*([-*+]|\d+\.)\s+(.*)/))) {
+        list = /\d/.test(m[1]) ? 'ol' : 'ul';
+        if (open !== list) { close(); out += `<${list}>`; open = list; }
+        out += `<li>${inline(m[2])}</li>`;
+      }
+      else if (!line.trim()) close();
+      else if (open === 'ul' || open === 'ol') out = out.replace(/<\/li>$/, ' ' + inline(line.trim()) + '</li>');
+      else if (open === 'p') out += '<br>' + inline(line);
+      else { out += '<p>' + inline(line); open = 'p'; }
+    }
+    close();
+    return out + (code ? '</pre>' : '');
+  };
+
   // Release panel
   const box = el('div', { id: 'release' });
   box.innerHTML = `<style>
@@ -95,11 +123,15 @@ header{background:#0a0b0dcc;backdrop-filter:blur(14px)}
     #release progress{width:100%;height:12px;accent-color:#ff6b35}
     #release pre{text-align:left;white-space:pre-wrap;font-size:13px;color:#98a2b3;max-height:220px;overflow:auto}
     #release a{color:#ff8a5c;margin:0 8px}
+    #rn{text-align:left;max-height:320px;overflow:auto;margin-top:12px;font-size:14px;color:#c3cbd8;overflow-wrap:anywhere}
+    #rn p{margin:8px 0;color:inherit}#rn h4{margin:14px 0 6px;font-size:16px;color:#f2f4f7}
+    #release #rn ul,#release #rn ol{padding-left:20px}#rn li{margin:6px 0}#rn a{margin:0}
+    #rn code{background:#ffffff14;border-radius:4px;padding:1px 5px}
     #release a.btn{color:#0A0B0D;margin:10px 0 0}</style>
     <h3 id="rv">GitFlow v1.1.1</h3><p id="ri"></p>
     <a id="rd" class="btn btn-primary" href="${apk.url}">Download APK</a>
     <progress id="rp" max="100" value="0" hidden></progress><p id="rs" role="status"></p>
-    <details><summary>What’s new</summary><pre id="rn">See the release page on GitHub.</pre></details>
+    <details><summary>What’s new</summary><div id="rn">See the release page on GitHub.</div></details>
     <p id="rh"></p><p><a href="${REPO}">GitHub</a><a href="${REPO}/releases">All releases</a><a href="${REPO}/issues">Report a bug</a></p>`;
   const spot = document.querySelector('.cta');
   if (spot) spot.after(box); else (document.querySelector('footer') || document.body).before(box);
@@ -124,7 +156,7 @@ header{background:#0a0b0dcc;backdrop-filter:blur(14px)}
     q('rv').textContent = 'GitFlow ' + rel.tag_name;
     q('rd').href = apk.url;
     q('ri').textContent = `${mb(a.size)}, released ${new Date(rel.published_at).toLocaleDateString()}, ${a.download_count} downloads`;
-    q('rn').textContent = rel.body || 'No release notes.';
+    q('rn').innerHTML = md(rel.body || 'No release notes.');
     if (a.digest) q('rh').textContent = a.digest;
   }).catch(e => q('ri').textContent =
       e.message === '404' ? 'No public release found on GitHub.' :
