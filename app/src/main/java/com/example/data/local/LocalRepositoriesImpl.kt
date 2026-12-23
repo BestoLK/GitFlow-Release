@@ -342,6 +342,7 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
     val UPDATE_LATEST_VERSION_NAME = stringPreferencesKey("update_latest_version_name")
     val UPDATE_LATEST_VERSION_CODE = intPreferencesKey("update_latest_version_code")
     val UPDATE_PROMPT_DISMISSED_CODE = intPreferencesKey("update_prompt_dismissed_version_code")
+    val UPDATE_RECEIVE_BETA = booleanPreferencesKey("update_receive_beta")
   }
 
   private fun Preferences.toAppSettings(): AppSettings =
@@ -364,6 +365,7 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
       latestKnownVersionName = this[Keys.UPDATE_LATEST_VERSION_NAME],
       latestKnownVersionCode = this[Keys.UPDATE_LATEST_VERSION_CODE],
       updatePromptDismissedVersionCode = this[Keys.UPDATE_PROMPT_DISMISSED_CODE],
+      receiveBetaUpdates = this[Keys.UPDATE_RECEIVE_BETA] ?: true,
     )
 
   override fun observeSettings(): Flow<AppSettings> =
@@ -413,6 +415,7 @@ class SettingsRepositoryImpl(private val context: Context) : SettingsRepository 
       } else {
         prefs[Keys.UPDATE_PROMPT_DISMISSED_CODE] = next.updatePromptDismissedVersionCode
       }
+      prefs[Keys.UPDATE_RECEIVE_BETA] = next.receiveBetaUpdates
     }
   }
 }

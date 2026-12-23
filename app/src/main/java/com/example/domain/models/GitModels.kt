@@ -194,3 +194,34 @@ data class RebaseStep(
   val action: RebaseActionType = RebaseActionType.PICK,
   val newMessage: String = originalMessage,
 )
+
+data class GitStash(
+  val index: Int,
+  val ref: String,
+  val message: String,
+  val branch: String? = null,
+  val timestampMillis: Long = 0L,
+  val shortSha: String = "",
+)
+
+data class GitBlameLine(
+  val lineNumber: Int,
+  val content: String,
+  val commitSha: String,
+  val shortSha: String,
+  val authorName: String,
+  val authorEmail: String,
+  val timestampMillis: Long = 0L,
+  val summary: String = "",
+  val sourceLine: Int = 0,
+)
+
+data class GitReflogEntry(
+  val index: Int,
+  val oldSha: String,
+  val newSha: String,
+  val shortNewSha: String,
+  val comment: String,
+  val authorName: String,
+  val timestampMillis: Long = 0L,
+)

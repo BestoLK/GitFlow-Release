@@ -21,7 +21,7 @@ class UpdateCheckWorker(
     if (!settings.autoUpdateCheckEnabled) return Result.success()
 
     val now = System.currentTimeMillis()
-    return when (val res = container.updateRepository.checkForUpdate()) {
+    return when (val res = container.updateRepository.checkForUpdate(settings.receiveBetaUpdates)) {
       is AppResult.Failure -> {
         container.settingsRepository.updateSettings { it.copy(lastUpdateCheckAt = now) }
         Result.success()

@@ -357,6 +357,7 @@ private fun UpdateDetailsCard(
     InfoRow("Application", state.appName)
     InfoRow("Installed version", "v${state.currentVersionName} (code ${state.currentVersionCode})")
     InfoRow("New version", "v${release.versionName}" + (release.versionCode?.let { " (code $it)" } ?: ""))
+    if (release.isPrerelease) InfoRow("Channel", "Beta pre-release")
     InfoRow("Published", formatReleaseDate(release.publishedAt))
     InfoRow("APK size", formatBytes(context, release.apkSizeBytes))
     InfoRow("APK asset", release.apkAssetName)
@@ -526,7 +527,7 @@ private fun StatusBadge(status: UpdateStatus) {
 }
 
 @Composable
-private fun InfoRow(label: String, value: String) {
+internal fun InfoRow(label: String, value: String) {
   val ext = GitFlowPalette.colors
   Row(
     modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
@@ -554,8 +555,10 @@ fun UpdateSettingsPanel(
   updateState: UpdateUiState,
   autoCheckEnabled: Boolean,
   checkFrequency: UpdateCheckFrequency,
+  receiveBetaUpdates: Boolean,
   onAutoCheckChange: (Boolean) -> Unit,
   onFrequencyChange: (UpdateCheckFrequency) -> Unit,
+  onReceiveBetaChange: (Boolean) -> Unit,
   onCheckNow: () -> Unit,
   onOpenUpdateCenter: () -> Unit,
 ) {
@@ -631,6 +634,27 @@ fun UpdateSettingsPanel(
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.SpaceBetween,
     ) {
+      Column(modifier = Modifier.weight(1f)) {
+        Text("Receive beta releases", style = MaterialTheme.typography.labelLarge)
+        Text(
+          "Include pre-release versions when checking for updates.",
+          style = MaterialTheme.typography.labelSmall,
+          color = ext.textMuted,
+        )
+      }
+      Switch(
+        checked = receiveBetaUpdates,
+        onCheckedChange = onReceiveBetaChange,
+        modifier = Modifier.testTag("settings_beta_updates_switch"),
+      )
+    }
+
+    Spacer(Modifier.height(8.dp))
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
       Text("Check frequency", style = MaterialTheme.typography.labelLarge)
       Box {
         OutlinedButton(
@@ -688,7 +712,8 @@ private fun updateStatusSummary(state: UpdateUiState): Pair<String, Color>? {
     UpdateStatus.CHECKING -> "Checking for updates..." to MaterialTheme.colorScheme.primary
     UpdateStatus.UP_TO_DATE -> "GitFlow is up to date." to ext.added
     UpdateStatus.UPDATE_AVAILABLE ->
-      "Update available: v${release?.versionName ?: state.latestKnownVersionName.orEmpty()}" to ext.modified
+      (if (release?.isPrerelease == true) "Beta update available: v" else "Update available: v") +
+        "${release?.versionName ?: state.latestKnownVersionName.orEmpty()}" to ext.modified
     UpdateStatus.DOWNLOADING ->
       "Downloading update... ${(state.downloadProgress.coerceIn(0f, 1f) * 100f).roundToInt()}%" to
         MaterialTheme.colorScheme.primary
@@ -709,7 +734,7 @@ private fun formatTimestamp(timestampMillis: Long?): String =
       .format(Date(timestampMillis))
   }
 
-private fun formatReleaseDate(isoTimestamp: String): String {
+internal fun formatReleaseDate(isoTimestamp: String): String {
   if (isoTimestamp.isBlank()) return "Unknown"
   return try {
     val parsed = OffsetDateTime.parse(isoTimestamp)
@@ -719,7 +744,7 @@ private fun formatReleaseDate(isoTimestamp: String): String {
   }
 }
 
-private fun formatBytes(context: android.content.Context, bytes: Long): String =
+internal fun formatBytes(context: android.content.Context, bytes: Long): String =
   when {
     bytes <= 0L -> "Unknown"
     else -> Formatter.formatShortFileSize(context, bytes)

@@ -10,12 +10,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
@@ -44,6 +48,7 @@ import com.example.core.designsystem.GitFlowPalette
 import com.example.core.designsystem.GitFlowPanel
 import com.example.domain.models.GitBranch
 import com.example.domain.models.GitCommit
+import com.example.domain.models.GitReflogEntry
 import com.example.domain.models.MergeConflictFile
 import com.example.domain.models.RebaseActionType
 import com.example.domain.models.RebaseStep
@@ -59,36 +64,37 @@ fun CommitsPanel(
   val ext = GitFlowPalette.colors
   var pendingResetCommit by remember { mutableStateOf<Pair<GitCommit, ResetMode>?>(null) }
   var showRebaseDialog by remember { mutableStateOf(false) }
-
-  // Show Commit Diff Dialog when a commit is clicked
-  if (state.selectedCommitDiff != null && state.selectedCommitSha != null) {
-    AlertDialog(
-      onDismissRequest = { viewModel.closeCommitDiff() },
-      title = { Text("Commit ${state.selectedCommitSha.take(7)}") },
-      text = {
-        LazyColumn(
-          modifier = Modifier.heightIn(max = 360.dp),
-          verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          itemsIndexed(
-            state.selectedCommitDiff.files,
-            key = { idx, fileDiff -> "cdiff_${idx}_${fileDiff.filePath}" },
-          ) { _, fileDiff ->
-            DiffFileCard(fileDiff = fileDiff, advancedMode = false)
-          }
-        }
-      },
-      confirmButton = {
-        TextButton(onClick = { viewModel.closeCommitDiff() }) { Text("Close") }
-      },
-    )
-  }
+  var showReflogDialog by remember { mutableStateOf(false) }
+  var pendingUndo by remember { mutableStateOf(false) }
+  var pendingRestoreReflog by remember { mutableStateOf<GitReflogEntry?>(null) }
 
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
     contentPadding = PaddingValues(16.dp),
     verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
+    if (state.reflog.isNotEmpty()) {
+      item {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          OutlinedButton(
+            onClick = { pendingUndo = true },
+            modifier = Modifier.weight(1f).testTag("undo_last_operation_btn"),
+          ) {
+            Text("Undo Last Operation")
+          }
+          OutlinedButton(
+            onClick = { showReflogDialog = true },
+            modifier = Modifier.weight(1f).testTag("view_reflog_btn"),
+          ) {
+            Text("Reflog (${state.reflog.size})")
+          }
+        }
+      }
+    }
+
     if (state.advancedMode && state.commits.size >= 2) {
       item {
         OutlinedButton(
@@ -271,7 +277,86 @@ fun CommitsPanel(
       dismissButton = { TextButton(onClick = { showRebaseDialog = false }) { Text("Cancel") } },
     )
   }
+
+  if (pendingUndo) {
+    val top = state.reflog.firstOrNull()
+    val previous = top?.oldSha ?: ""
+    DestructiveConfirmDialog(
+      title = "Undo last operation?",
+      consequence =
+        "Uses the Git reflog to move HEAD back to ${previous.take(7).ifBlank { "the previous state" }} " +
+          "(previous entry: \"${top?.comment.orEmpty()}\"). Uncommitted changes will be discarded.",
+      confirmLabel = "Undo",
+      onConfirm = {
+        pendingUndo = false
+        viewModel.undoLastOperation()
+      },
+      onDismiss = { pendingUndo = false },
+    )
+  }
+
+  pendingRestoreReflog?.let { entry ->
+    DestructiveConfirmDialog(
+      title = "Restore to ${entry.shortNewSha}?",
+      consequence =
+        "Hard-resets the current branch to ${entry.shortNewSha} (\"${entry.comment}\"). Uncommitted changes will be discarded. The current state stays reachable through the reflog.",
+      confirmLabel = "Restore",
+      onConfirm = {
+        pendingRestoreReflog = null
+        viewModel.restoreToReflog(entry.newSha)
+      },
+      onDismiss = { pendingRestoreReflog = null },
+    )
+  }
+
+  if (showReflogDialog) {
+    AlertDialog(
+      onDismissRequest = { showReflogDialog = false },
+      modifier = Modifier.testTag("reflog_dialog"),
+      title = { Text("Reflog (HEAD)") },
+      text = {
+        LazyColumn(
+          modifier = Modifier.heightIn(max = 380.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          itemsIndexed(state.reflog, key = { idx, entry -> "reflog_${idx}_${entry.newSha}" }) { _, entry ->
+            GitFlowPanel(elevated = true, modifier = Modifier.fillMaxWidth()) {
+              Text(
+                text = "${entry.shortNewSha} · ${entry.comment.ifBlank { "(no message)" }}",
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+              )
+              Text(
+                text = "${entry.authorName} · ${formatReflogTime(entry.timestampMillis)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = ext.textMuted,
+              )
+              if (entry.newSha == state.reflog.firstOrNull()?.newSha) {
+                Text("Current HEAD", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+              } else {
+                TextButton(
+                  onClick = {
+                    showReflogDialog = false
+                    pendingRestoreReflog = entry
+                  },
+                  modifier = Modifier.testTag("reflog_restore_${entry.index}"),
+                ) {
+                  Text("Restore to this state")
+                }
+              }
+            }
+          }
+        }
+      },
+      confirmButton = { TextButton(onClick = { showReflogDialog = false }) { Text("Close") } },
+    )
+  }
 }
+
+private fun formatReflogTime(timestampMillis: Long): String =
+  if (timestampMillis <= 0L) "unknown time"
+  else DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(timestampMillis))
 
 @Composable
 fun BranchesAndConflictsPanel(
@@ -467,7 +552,13 @@ fun RepoGitHubPanel(
   ) {
     item {
       Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(onClick = { showCreatePr = true }, modifier = Modifier.weight(1f)) {
+        Button(
+          onClick = {
+            viewModel.clearPrGenerationError()
+            showCreatePr = true
+          },
+          modifier = Modifier.weight(1f),
+        ) {
           Text("New PR")
         }
         OutlinedButton(onClick = { showCreateIssue = true }, modifier = Modifier.weight(1f)) {
@@ -554,10 +645,39 @@ fun RepoGitHubPanel(
     var head by remember { mutableStateOf(state.openRepo?.currentBranch ?: "main") }
     var base by remember { mutableStateOf(state.openRepo?.defaultBranch ?: "main") }
     AlertDialog(
-      onDismissRequest = { showCreatePr = false },
+      onDismissRequest = {
+        showCreatePr = false
+        viewModel.consumeGeneratedPr()
+        viewModel.clearPrGenerationError()
+      },
       title = { Text("Create Pull Request") },
       text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedButton(
+            onClick = { viewModel.generatePrDescription(head, base) },
+            enabled = !state.isGeneratingPr,
+            modifier = Modifier.fillMaxWidth().testTag("generate_pr_description_btn"),
+          ) {
+            if (state.isGeneratingPr) {
+              Text("Generating PR title & description...")
+            } else {
+              Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(6.dp))
+              Text("Generate with AI")
+            }
+          }
+          state.prGenerationError?.let { err ->
+            Text(err, style = MaterialTheme.typography.labelSmall, color = ext.removed)
+          }
+          LaunchedEffect(state.generatedPrTitle, state.generatedPrBody) {
+            val generatedTitle = state.generatedPrTitle
+            val generatedBody = state.generatedPrBody
+            if (generatedTitle != null || generatedBody != null) {
+              if (generatedTitle != null) title = generatedTitle
+              if (generatedBody != null) body = generatedBody
+              viewModel.consumeGeneratedPr()
+            }
+          }
           OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title") })
           OutlinedTextField(value = body, onValueChange = { body = it }, label = { Text("Description") })
           OutlinedTextField(value = head, onValueChange = { head = it }, label = { Text("Head branch") })
@@ -573,7 +693,15 @@ fun RepoGitHubPanel(
           enabled = title.isNotBlank(),
         ) { Text("Create PR") }
       },
-      dismissButton = { TextButton(onClick = { showCreatePr = false }) { Text("Cancel") } },
+      dismissButton = {
+        TextButton(
+          onClick = {
+            showCreatePr = false
+            viewModel.consumeGeneratedPr()
+            viewModel.clearPrGenerationError()
+          }
+        ) { Text("Cancel") }
+      },
     )
   }
 

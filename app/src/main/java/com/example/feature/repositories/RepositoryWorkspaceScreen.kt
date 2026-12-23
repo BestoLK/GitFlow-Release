@@ -33,7 +33,9 @@ import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.NoteAdd
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.UploadFile
@@ -68,6 +70,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.designsystem.BranchBadge
 import com.example.core.designsystem.ChangeStatusBadge
 import com.example.core.designsystem.DestructiveConfirmDialog
+import com.example.core.designsystem.DiffFileCard
 import com.example.core.designsystem.GitFlowErrorCard
 import com.example.core.designsystem.GitFlowPalette
 import com.example.core.designsystem.GitFlowPanel
@@ -311,6 +314,8 @@ fun RepositoryWorkspaceScreen(
               state.selectedPaths.firstOrNull()?.let { showRenameDialog = it }
             },
             onDeleteSelected = { showDeleteConfirm = true },
+            onHistoryFile = { file -> viewModel.loadFileHistory(file.relativePath) },
+            onBlameFile = { file -> viewModel.loadBlame(file.relativePath) },
           )
         1 -> CommitsPanel(state = state, viewModel = viewModel)
         2 -> BranchesAndConflictsPanel(state = state, viewModel = viewModel)
@@ -445,6 +450,141 @@ fun RepositoryWorkspaceScreen(
       },
     )
   }
+
+  // Blame dialog
+  state.blameFilePath?.let { path ->
+    AlertDialog(
+      onDismissRequest = { viewModel.closeBlame() },
+      modifier = Modifier.testTag("blame_dialog"),
+      title = {
+        Text(
+          "Blame: $path",
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis,
+        )
+      },
+      text = {
+        when {
+          state.isLoadingBlame ->
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+          state.blameLines.isEmpty() ->
+            Text(
+              "No blame data available for this file.",
+              style = MaterialTheme.typography.bodyMedium,
+              color = ext.textMuted,
+            )
+          else ->
+            LazyColumn(
+              modifier = Modifier.heightIn(max = 420.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              itemsIndexed(
+                state.blameLines,
+                key = { idx, line -> "blame_${idx}_${line.lineNumber}" },
+              ) { _, line ->
+                Column(
+                  modifier =
+                    Modifier.fillMaxWidth()
+                      .clickable { viewModel.inspectCommitDiff(line.commitSha) }
+                      .padding(vertical = 2.dp),
+                ) {
+                  Text(
+                    text = "${line.shortSha} · ${line.authorName} · line ${line.lineNumber}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  Text(
+                    text = line.content,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                  )
+                }
+              }
+            }
+        }
+      },
+      confirmButton = { TextButton(onClick = { viewModel.closeBlame() }) { Text("Close") } },
+    )
+  }
+
+  // File history dialog
+  state.fileHistoryPath?.let { path ->
+    AlertDialog(
+      onDismissRequest = { viewModel.closeFileHistory() },
+      modifier = Modifier.testTag("file_history_dialog"),
+      title = {
+        Text(
+          "History: $path",
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis,
+        )
+      },
+      text = {
+        if (state.fileHistory.isEmpty()) {
+          Text(
+            "No commits found for this file.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = ext.textMuted,
+          )
+        } else {
+          LazyColumn(
+            modifier = Modifier.heightIn(max = 420.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            itemsIndexed(
+              state.fileHistory,
+              key = { idx, commit -> "fhist_${idx}_${commit.sha}" },
+            ) { _, commit ->
+              GitFlowPanel(
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { viewModel.inspectCommitDiff(commit.sha) },
+              ) {
+                Text(
+                  text = commit.message,
+                  style = MaterialTheme.typography.bodyMedium,
+                  maxLines = 2,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                  text = "${commit.shortSha} · ${commit.authorName}",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = ext.textMuted,
+                )
+              }
+            }
+          }
+        }
+      },
+      confirmButton = { TextButton(onClick = { viewModel.closeFileHistory() }) { Text("Close") } },
+    )
+  }
+
+  // Commit diff dialog (also opened from blame / file history)
+  val selectedCommitDiff = state.selectedCommitDiff
+  val selectedCommitSha = state.selectedCommitSha
+  if (selectedCommitDiff != null && selectedCommitSha != null) {
+    AlertDialog(
+      onDismissRequest = { viewModel.closeCommitDiff() },
+      modifier = Modifier.testTag("commit_diff_dialog"),
+      title = { Text("Commit ${selectedCommitSha.take(7)}") },
+      text = {
+        LazyColumn(
+          modifier = Modifier.heightIn(max = 360.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          itemsIndexed(
+            selectedCommitDiff.files,
+            key = { idx, fileDiff -> "cdiff_${idx}_${fileDiff.filePath}" },
+          ) { _, fileDiff ->
+            DiffFileCard(fileDiff = fileDiff, advancedMode = false)
+          }
+        }
+      },
+      confirmButton = { TextButton(onClick = { viewModel.closeCommitDiff() }) { Text("Close") } },
+    )
+  }
 }
 
 @Composable
@@ -461,6 +601,8 @@ private fun FileBrowserPanel(
   onImportFolder: () -> Unit,
   onRenameSelected: () -> Unit,
   onDeleteSelected: () -> Unit,
+  onHistoryFile: (GitFile) -> Unit,
+  onBlameFile: (GitFile) -> Unit,
 ) {
   val ext = GitFlowPalette.colors
   Column(modifier = Modifier.fillMaxSize()) {
@@ -578,6 +720,20 @@ private fun FileBrowserPanel(
                     style = MaterialTheme.typography.labelSmall,
                     color = ext.textMuted,
                   )
+                }
+              }
+              if (!file.isDirectory) {
+                IconButton(
+                  onClick = { onHistoryFile(file) },
+                  modifier = Modifier.size(32.dp).testTag("file_history_${file.name}"),
+                ) {
+                  Icon(Icons.Filled.History, contentDescription = "File history", tint = ext.textMuted)
+                }
+                IconButton(
+                  onClick = { onBlameFile(file) },
+                  modifier = Modifier.size(32.dp).testTag("file_blame_${file.name}"),
+                ) {
+                  Icon(Icons.Filled.Person, contentDescription = "Blame", tint = ext.textMuted)
                 }
               }
               file.changeStatus?.let { ChangeStatusBadge(it) }

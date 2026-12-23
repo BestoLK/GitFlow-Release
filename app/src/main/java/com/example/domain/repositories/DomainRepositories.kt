@@ -142,7 +142,7 @@ interface SettingsRepository {
 }
 
 interface UpdateRepository {
-  suspend fun checkForUpdate(): AppResult<UpdateCheckResult>
+  suspend fun checkForUpdate(includePrereleases: Boolean = true): AppResult<UpdateCheckResult>
 
   /**
    * Downloads the APK, validates its size and SHA-256 digest, and verifies the package name,

@@ -50,6 +50,7 @@ data class UpdateUiState(
   val latestKnownVersionName: String? = null,
   val latestKnownVersionCode: Int? = null,
   val showUpdateDialog: Boolean = false,
+  val receiveBetaUpdates: Boolean = true,
 )
 
 class UpdateViewModel(private val container: AppContainer) : ViewModel() {
@@ -72,6 +73,7 @@ class UpdateViewModel(private val container: AppContainer) : ViewModel() {
             checkFrequency = UpdateCheckFrequency.fromHours(settings.updateCheckIntervalHours),
             latestKnownVersionName = settings.latestKnownVersionName,
             latestKnownVersionCode = settings.latestKnownVersionCode,
+            receiveBetaUpdates = settings.receiveBetaUpdates,
           )
         }
       }
@@ -127,7 +129,8 @@ class UpdateViewModel(private val container: AppContainer) : ViewModel() {
       )
     }
     viewModelScope.launch {
-      when (val result = container.updateRepository.checkForUpdate()) {
+      val receiveBeta = container.settingsRepository.getSettings().receiveBetaUpdates
+      when (val result = container.updateRepository.checkForUpdate(receiveBeta)) {
         is AppResult.Failure -> {
           val now = System.currentTimeMillis()
           container.settingsRepository.updateSettings { it.copy(lastUpdateCheckAt = now) }
@@ -424,6 +427,19 @@ class UpdateViewModel(private val container: AppContainer) : ViewModel() {
           errorHint = "Settings > Apps > Special access > Install unknown apps > GitFlow",
           noticeMessage = null,
         )
+      }
+    }
+  }
+
+  fun setReceiveBetaUpdates(enabled: Boolean) {
+    if (_uiState.value.receiveBetaUpdates == enabled) return
+    viewModelScope.launch {
+      container.settingsRepository.updateSettings { it.copy(receiveBetaUpdates = enabled) }
+      _uiState.update { it.copy(receiveBetaUpdates = enabled) }
+      // Re-evaluate the feed right away so turning beta on/off takes effect immediately.
+      val state = _uiState.value
+      if (state.status != UpdateStatus.CHECKING && state.status != UpdateStatus.DOWNLOADING) {
+        checkForUpdates(showDialogWhenAvailable = state.showUpdateDialog)
       }
     }
   }

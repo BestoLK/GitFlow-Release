@@ -13,6 +13,7 @@ data class UpdateConfig(
   val currentVersionCode: Int,
   val currentVersionName: String,
   val releaseApiUrl: String = "https://api.github.com/repos/$owner/$repository/releases/latest",
+  val releasesApiUrl: String = "https://api.github.com/repos/$owner/$repository/releases?per_page=30",
 )
 
 data class UpdateReleaseInfo(
@@ -28,6 +29,7 @@ data class UpdateReleaseInfo(
   val apkSizeBytes: Long,
   val sha256: String?,
   val minVersionCode: Int? = null,
+  val isPrerelease: Boolean = false,
 )
 
 data class UpdateCheckResult(

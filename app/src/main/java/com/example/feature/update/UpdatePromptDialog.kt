@@ -22,6 +22,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -47,6 +48,7 @@ fun UpdatePromptDialog(
   onCancelDownload: () -> Unit,
   onInstall: () -> Unit,
   onLater: () -> Unit,
+  onBetaChange: (Boolean) -> Unit = {},
 ) {
   val release = state.latestRelease ?: return
   val ext = GitFlowPalette.colors
@@ -64,7 +66,10 @@ fun UpdatePromptDialog(
     },
     title = {
       Column {
-        Text("GitFlow update available", style = MaterialTheme.typography.titleLarge)
+        Text(
+          if (release.isPrerelease) "GitFlow beta update available" else "GitFlow update available",
+          style = MaterialTheme.typography.titleLarge,
+        )
         Text(
           "Version v${release.versionName}",
           style = MaterialTheme.typography.titleMedium,
@@ -79,6 +84,7 @@ fun UpdatePromptDialog(
       ) {
         InfoRow("Installed", "v${state.currentVersionName}")
         InfoRow("New version", "v${release.versionName}")
+        if (release.isPrerelease) InfoRow("Channel", "Beta pre-release")
         InfoRow("Published", formatReleaseDate(release.publishedAt))
         InfoRow("APK size", formatBytes(context, release.apkSizeBytes))
 
@@ -150,6 +156,24 @@ fun UpdatePromptDialog(
           MarkdownContent(
             markdown = release.changelog,
             modifier = Modifier.fillMaxWidth().testTag("update_prompt_changelog"),
+          )
+        }
+
+        Spacer(Modifier.height(10.dp))
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Text(
+            "Receive beta releases",
+            style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.weight(1f),
+          )
+          Switch(
+            checked = state.receiveBetaUpdates,
+            onCheckedChange = onBetaChange,
+            modifier = Modifier.testTag("update_prompt_beta_switch"),
           )
         }
       }

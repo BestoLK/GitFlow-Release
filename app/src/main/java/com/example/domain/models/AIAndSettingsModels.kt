@@ -116,4 +116,5 @@ data class AppSettings(
   val latestKnownVersionName: String? = null,
   val latestKnownVersionCode: Int? = null,
   val updatePromptDismissedVersionCode: Int? = null,
+  val receiveBetaUpdates: Boolean = true,
 )

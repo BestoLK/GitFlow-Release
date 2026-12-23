@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.2.0 — AI Writing, Secret Scanner, Stash, Reflog Undo, Blame & Beta Channel
+
+- **AI commit & PR writing**: "AI Commit Message" button in the Changes composer turns the staged/working diff into a Conventional Commit message; "Generate with AI" in the Create Pull Request dialog writes a PR title and Markdown description from the branch diff and recent commits.
+- **Secret scanner before commit/push**: detects GitHub/AWS/OpenAI/Anthropic/Google/Stripe/Slack tokens, JWTs, private key blocks, credentials in URLs, generic hardcoded secrets and sensitive files (`.env`, `*.pem`, `*.key`, `*.jks`, `id_rsa`, ...) before committing or pushing. Findings are shown with redacted previews in a confirmation dialog; `.env.example`/sample files are ignored.
+- **Git stash**: save (optional message, includes untracked files), list, view diff, apply, pop and drop stashes from the Changes screen.
+- **Undo / reflog safety net**: Commits panel now shows "Undo Last Operation" (restores the previous HEAD state from the reflog with confirmation) and a Reflog viewer to restore any recorded HEAD state.
+- **Git blame & file history**: per-line blame (tap a line to open that commit's diff) and single-file history with rename following, available from the Files tab.
+- **Beta release channel**: new "Receive beta releases" toggle (enabled by default) in Settings -> App Updates and in the update dialog. When enabled, the updater checks all GitHub releases (including pre-releases) and picks the highest version; beta updates are labelled in the update dialog/Update Center. When disabled, only stable releases via `releases/latest` are used.
+- Bumped version to `1.2.0` (`versionCode 10200`).
+
 ## v1.1.1 — Automatic update dialog
 
 - Added an automatic update check every time the app is opened (or returns to the foreground), gated by the "Automatic update checks" setting and a short debounce.

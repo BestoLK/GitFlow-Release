@@ -88,7 +88,15 @@ Try GitFlow on the web: **[bestolk.github.io/GitFlow-Release](https://bestolk.gi
 - Installs through Android's native package installer (no silent install), preserving app data, with the "install unknown apps" permission flow handled in-app
 - Checks automatically every time the app is opened (and when it returns to the foreground): if a newer version exists, an update dialog appears immediately showing the new version, publish date, changelog and a Download & Install button with live progress - no need to open Settings
 - Dismissed versions are remembered, so the same prompt never repeats; a newer release prompts again, and manual "Check Now" in Settings stays available
+- **Beta channel toggle** (enabled by default) in Settings → App Updates and in the update dialog: include pre-releases from the GitHub releases feed, or keep to stable releases only; beta updates are labelled in the dialog and Update Center
 - WorkManager periodic checks with configurable frequency, plus a single notification per new version that opens the update center directly
+
+### AI writing, safety & Git power tools
+- **AI commit & PR writing** — generate a Conventional Commit message from the staged/working diff, and a PR title + Markdown description from the branch diff and recent commits, using your configured AI provider
+- **Secret scanner before commit/push** — flags GitHub/AWS/OpenAI/Anthropic/Google/Stripe/Slack tokens, JWTs, private keys, credentials in URLs and sensitive files (`.env`, `*.pem`, `*.key`, `*.jks`, `id_rsa`, ...) with redacted previews and asks for confirmation before they reach GitHub
+- **Git stash** — save (optional message, untracked files included), list, view diff, apply, pop and drop stashes from the Changes screen
+- **Undo & reflog** — "Undo Last Operation" restores the previous HEAD state from the Git reflog (with confirmation), and a Reflog viewer lets you restore any recorded HEAD state
+- **Git blame & file history** — per-line blame with tap-through to that commit's diff, and a single file's commit history with rename following, from the repository Files tab
 
 ### Optional AI assistant
 - Disabled by default — bring your own API key and opt in to the data-sharing notice

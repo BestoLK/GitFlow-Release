@@ -342,8 +342,10 @@ fun SettingsScreen(
           updateState = updateState,
           autoCheckEnabled = state.settings.autoUpdateCheckEnabled,
           checkFrequency = UpdateCheckFrequency.fromHours(state.settings.updateCheckIntervalHours),
+          receiveBetaUpdates = state.settings.receiveBetaUpdates,
           onAutoCheckChange = viewModel::setAutoUpdateChecks,
           onFrequencyChange = { viewModel.setUpdateCheckFrequency(it.hours) },
+          onReceiveBetaChange = updateViewModel::setReceiveBetaUpdates,
           onCheckNow = { updateViewModel.checkForUpdates() },
           onOpenUpdateCenter = onOpenUpdates,
         )

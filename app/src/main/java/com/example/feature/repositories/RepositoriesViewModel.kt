@@ -4,12 +4,14 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.AppContainer
+import com.example.ai.generation.toPromptText
 import com.example.core.common.AppResult
 import com.example.core.common.GitFlowError
 import com.example.core.common.GitHubUrlParser
 import com.example.core.filesystem.ImportPreviewItem
 import com.example.core.security.PathSafety
 import com.example.domain.models.CreateGitHubRepoRequest
+import com.example.domain.models.GitBlameLine
 import com.example.domain.models.GitBranch
 import com.example.domain.models.GitCommit
 import com.example.domain.models.GitDiff
@@ -17,6 +19,7 @@ import com.example.domain.models.GitFile
 import com.example.domain.models.GitHubContributor
 import com.example.domain.models.GitHubRelease
 import com.example.domain.models.GitHubRepo
+import com.example.domain.models.GitReflogEntry
 import com.example.domain.models.GitRemote
 import com.example.domain.models.GitStatus
 import com.example.domain.models.GitTag
@@ -75,6 +78,16 @@ data class RepositoriesUiState(
   val contributors: List<GitHubContributor> = emptyList(),
   val workflowRuns: List<WorkflowRun> = emptyList(),
   val selectedWorkflowLog: String? = null,
+  val reflog: List<GitReflogEntry> = emptyList(),
+  val blameFilePath: String? = null,
+  val blameLines: List<GitBlameLine> = emptyList(),
+  val isLoadingBlame: Boolean = false,
+  val fileHistoryPath: String? = null,
+  val fileHistory: List<GitCommit> = emptyList(),
+  val isGeneratingPr: Boolean = false,
+  val generatedPrTitle: String? = null,
+  val generatedPrBody: String? = null,
+  val prGenerationError: String? = null,
 )
 
 class RepositoriesViewModel(private val container: AppContainer) : ViewModel() {
@@ -368,6 +381,7 @@ class RepositoriesViewModel(private val container: AppContainer) : ViewModel() {
     val remotes = (container.gitManager.listRemotes(repo.localPath) as? AppResult.Success)?.data.orEmpty()
     val tags = (container.gitManager.listTags(repo.localPath) as? AppResult.Success)?.data.orEmpty()
     val config = (container.gitManager.getConfig(repo.localPath) as? AppResult.Success)?.data.orEmpty()
+    val reflog = (container.gitManager.getReflog(repo.localPath, 30) as? AppResult.Success)?.data.orEmpty()
 
     val originUrl =
       remotes.firstOrNull { it.name == "origin" }?.fetchUrl?.takeIf { it.isNotBlank() }
@@ -396,6 +410,7 @@ class RepositoriesViewModel(private val container: AppContainer) : ViewModel() {
         remotes = remotes,
         tags = tags,
         gitConfig = config,
+        reflog = reflog,
       )
     }
     if (notifyOthers) {
@@ -939,6 +954,113 @@ class RepositoriesViewModel(private val container: AppContainer) : ViewModel() {
 
   fun closeWorkflowLog() {
     _uiState.update { it.copy(selectedWorkflowLog = null) }
+  }
+
+  fun undoLastOperation() {
+    val repo = _uiState.value.openRepo ?: return
+    val previous = _uiState.value.reflog.firstOrNull()?.oldSha
+    if (previous.isNullOrBlank() || previous.all { it == '0' }) {
+      _uiState.update {
+        it.copy(error = GitFlowError("Nothing to Undo", "No previous HEAD state was found in the reflog."))
+      }
+      return
+    }
+    runWorkspaceOp("Undid last operation (restored ${previous.take(7)})") {
+      container.gitManager.reset(repo.localPath, previous, ResetMode.HARD)
+    }
+  }
+
+  fun restoreToReflog(newSha: String) {
+    val repo = _uiState.value.openRepo ?: return
+    runWorkspaceOp("Restored to ${newSha.take(7)}") {
+      container.gitManager.reset(repo.localPath, newSha, ResetMode.HARD)
+    }
+  }
+
+  fun loadBlame(filePath: String) {
+    val repo = _uiState.value.openRepo ?: return
+    viewModelScope.launch {
+      _uiState.update {
+        it.copy(blameFilePath = filePath, blameLines = emptyList(), isLoadingBlame = true, error = null)
+      }
+      when (val res = container.gitManager.blame(repo.localPath, filePath)) {
+        is AppResult.Success ->
+          _uiState.update { it.copy(isLoadingBlame = false, blameLines = res.data) }
+        is AppResult.Failure ->
+          _uiState.update {
+            it.copy(isLoadingBlame = false, blameFilePath = null, blameLines = emptyList(), error = res.error)
+          }
+      }
+    }
+  }
+
+  fun closeBlame() {
+    _uiState.update { it.copy(blameFilePath = null, blameLines = emptyList(), isLoadingBlame = false) }
+  }
+
+  fun loadFileHistory(filePath: String) {
+    val repo = _uiState.value.openRepo ?: return
+    viewModelScope.launch {
+      _uiState.update { it.copy(fileHistoryPath = filePath, fileHistory = emptyList(), error = null) }
+      when (val res = container.gitManager.getFileHistory(repo.localPath, filePath)) {
+        is AppResult.Success ->
+          _uiState.update { it.copy(fileHistory = res.data) }
+        is AppResult.Failure ->
+          _uiState.update { it.copy(fileHistoryPath = null, fileHistory = emptyList(), error = res.error) }
+      }
+    }
+  }
+
+  fun closeFileHistory() {
+    _uiState.update { it.copy(fileHistoryPath = null, fileHistory = emptyList()) }
+  }
+
+  fun generatePrDescription(head: String, base: String) {
+    val repo = _uiState.value.openRepo ?: return
+    if (_uiState.value.isGeneratingPr) return
+    viewModelScope.launch {
+      _uiState.update {
+        it.copy(
+          isGeneratingPr = true,
+          prGenerationError = null,
+          generatedPrTitle = null,
+          generatedPrBody = null,
+        )
+      }
+      val diff =
+        (container.gitManager.getDiffBetween(repo.localPath, base, head) as? AppResult.Success)?.data
+      val diffText = diff?.toPromptText().orEmpty()
+      val commits = _uiState.value.commits.take(10).map { it.message }
+      when (
+        val res =
+          container.aiWritingAssistant.generatePullRequest(
+            diffText = diffText,
+            commitMessages = commits,
+            head = head,
+            base = base,
+            repositoryName = repo.name,
+          )
+      ) {
+        is AppResult.Success ->
+          _uiState.update {
+            it.copy(
+              isGeneratingPr = false,
+              generatedPrTitle = res.data.title,
+              generatedPrBody = res.data.body,
+            )
+          }
+        is AppResult.Failure ->
+          _uiState.update { it.copy(isGeneratingPr = false, prGenerationError = res.error.message) }
+      }
+    }
+  }
+
+  fun consumeGeneratedPr() {
+    _uiState.update { it.copy(generatedPrTitle = null, generatedPrBody = null) }
+  }
+
+  fun clearPrGenerationError() {
+    _uiState.update { it.copy(prGenerationError = null) }
   }
 
   fun clearFeedback() {

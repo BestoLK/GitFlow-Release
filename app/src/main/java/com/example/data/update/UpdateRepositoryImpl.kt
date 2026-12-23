@@ -39,8 +39,8 @@ class UpdateRepositoryImpl(
       .writeTimeout(120, TimeUnit.SECONDS)
       .build()
 
-  override suspend fun checkForUpdate(): AppResult<UpdateCheckResult> =
-    when (val res = apiClient.fetchLatestRelease(config)) {
+  override suspend fun checkForUpdate(includePrereleases: Boolean): AppResult<UpdateCheckResult> =
+    when (val res = apiClient.fetchLatestRelease(config, includePrereleases)) {
       is AppResult.Failure -> res
       is AppResult.Success -> {
         val release = res.data

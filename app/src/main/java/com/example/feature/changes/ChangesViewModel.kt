@@ -4,16 +4,23 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.AppContainer
+import com.example.ai.generation.toPromptText
 import com.example.core.common.AppResult
 import com.example.core.common.GitFlowError
 import com.example.core.common.GitHubUrlParser
 import com.example.core.filesystem.ImportPreviewItem
+import com.example.core.security.PathSafety
+import com.example.core.security.SecretFinding
+import com.example.core.security.SecretScanner
 import com.example.domain.models.ChangedFile
 import com.example.domain.models.DiffHunk
+import com.example.domain.models.DiffLineType
 import com.example.domain.models.GitDiff
+import com.example.domain.models.GitStash
 import com.example.domain.models.GitStatus
 import com.example.domain.models.Repository
 import com.example.domain.repositories.GitAuthor
+import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -40,7 +47,19 @@ data class ChangesUiState(
   val isBusy: Boolean = false,
   val feedbackMessage: String? = null,
   val error: GitFlowError? = null,
+  val isGeneratingCommitMessage: Boolean = false,
+  val stashes: List<GitStash> = emptyList(),
+  val stashDiff: GitDiff? = null,
+  val stashDiffTitle: String? = null,
+  val secretFindings: List<SecretFinding> = emptyList(),
+  val pendingSecretAction: SecretScanAction? = null,
 )
+
+enum class SecretScanAction {
+  COMMIT_STAGED,
+  SAVE_AND_SYNC,
+  PUSH,
+}
 
 class ChangesViewModel(private val container: AppContainer) : ViewModel() {
 
@@ -97,6 +116,7 @@ class ChangesViewModel(private val container: AppContainer) : ViewModel() {
       val unstagedRes = container.gitManager.getDiff(repo.localPath, path = null, staged = false)
       val stagedRes = container.gitManager.getDiff(repo.localPath, path = null, staged = true)
       val remotesRes = container.gitManager.listRemotes(repo.localPath)
+      val stashesRes = container.gitManager.stashList(repo.localPath)
 
       val statusData = (statusRes as? AppResult.Success)?.data
       val remotes = (remotesRes as? AppResult.Success)?.data.orEmpty()
@@ -121,6 +141,7 @@ class ChangesViewModel(private val container: AppContainer) : ViewModel() {
           status = statusData,
           unstagedDiff = (unstagedRes as? AppResult.Success)?.data ?: GitDiff(),
           stagedDiff = (stagedRes as? AppResult.Success)?.data ?: GitDiff(),
+          stashes = (stashesRes as? AppResult.Success)?.data.orEmpty(),
           error = (statusRes as? AppResult.Failure)?.error ?: state.error,
         )
       }
@@ -179,10 +200,40 @@ class ChangesViewModel(private val container: AppContainer) : ViewModel() {
     }
   }
 
+  fun generateCommitMessage() {
+    val state = _uiState.value
+    val repo = state.activeRepository ?: return
+    if (state.isGeneratingCommitMessage) return
+    val diff =
+      when {
+        state.stagedDiff.files.isNotEmpty() -> state.stagedDiff
+        state.unstagedDiff.files.isNotEmpty() -> state.unstagedDiff
+        else -> state.stagedDiff
+      }
+    val diffText = diff.toPromptText()
+    if (diffText.isBlank()) {
+      _uiState.update {
+        it.copy(
+          error = GitFlowError("Nothing to Describe", "Stage or modify some files first, then ask AI to write a commit message.")
+        )
+      }
+      return
+    }
+    viewModelScope.launch {
+      _uiState.update { it.copy(isGeneratingCommitMessage = true, error = null) }
+      val branch = state.status?.currentBranch ?: repo.currentBranch
+      when (val res = container.aiWritingAssistant.generateCommitMessage(diffText, branch, repo.name)) {
+        is AppResult.Success ->
+          _uiState.update { it.copy(isGeneratingCommitMessage = false, commitMessage = res.data) }
+        is AppResult.Failure ->
+          _uiState.update { it.copy(isGeneratingCommitMessage = false, error = res.error) }
+      }
+    }
+  }
+
   fun commitStaged() {
     val repo = _uiState.value.activeRepository ?: return
-    val state = _uiState.value
-    val msg = state.commitMessage.trim()
+    val msg = _uiState.value.commitMessage.trim()
     if (msg.isEmpty()) {
       _uiState.update {
         it.copy(
@@ -193,35 +244,91 @@ class ChangesViewModel(private val container: AppContainer) : ViewModel() {
     }
     viewModelScope.launch {
       _uiState.update { it.copy(isBusy = true, error = null) }
-      val settings = container.settingsRepository.getSettings()
-      val author =
-        GitAuthor(
-          name = state.customAuthorName.ifBlank { settings.defaultAuthorName },
-          email = state.customAuthorEmail.ifBlank { settings.defaultAuthorEmail },
-        )
-      when (val res = container.gitManager.commit(repo.localPath, msg, author, state.amendLastCommit)) {
-        is AppResult.Success -> {
-          container.notifyRepositoryChanged(repo.id)
-          _uiState.update {
-            it.copy(
-              isBusy = false,
-              commitMessage = "",
-              amendLastCommit = false,
-              feedbackMessage = "Committed ${res.data.shortSha}: ${res.data.message}",
-            )
-          }
-          refreshActiveStatus()
+      val stagedPaths = _uiState.value.status?.staged?.map { it.path }.orEmpty()
+      val findings = scanFilesForSecrets(repo.localPath, stagedPaths)
+      if (findings.isNotEmpty()) {
+        _uiState.update {
+          it.copy(
+            isBusy = false,
+            secretFindings = findings,
+            pendingSecretAction = SecretScanAction.COMMIT_STAGED,
+          )
         }
-        is AppResult.Failure -> _uiState.update { it.copy(isBusy = false, error = res.error) }
+        return@launch
       }
+      performCommitStaged()
+    }
+  }
+
+  private suspend fun performCommitStaged() {
+    val repo = _uiState.value.activeRepository ?: return
+    val state = _uiState.value
+    val msg = state.commitMessage.trim()
+    if (msg.isEmpty()) {
+      _uiState.update {
+        it.copy(
+          isBusy = false,
+          error = GitFlowError("Commit Message Required", "Enter a short summary of your changes."),
+        )
+      }
+      return
+    }
+    _uiState.update { it.copy(isBusy = true, error = null) }
+    val settings = container.settingsRepository.getSettings()
+    val author =
+      GitAuthor(
+        name = state.customAuthorName.ifBlank { settings.defaultAuthorName },
+        email = state.customAuthorEmail.ifBlank { settings.defaultAuthorEmail },
+      )
+    when (val res = container.gitManager.commit(repo.localPath, msg, author, state.amendLastCommit)) {
+      is AppResult.Success -> {
+        container.notifyRepositoryChanged(repo.id)
+        _uiState.update {
+          it.copy(
+            isBusy = false,
+            commitMessage = "",
+            amendLastCommit = false,
+            feedbackMessage = "Committed ${res.data.shortSha}: ${res.data.message}",
+          )
+        }
+        refreshActiveStatus()
+      }
+      is AppResult.Failure -> _uiState.update { it.copy(isBusy = false, error = res.error) }
     }
   }
 
   fun saveAndSyncEasy() {
     val repo = _uiState.value.activeRepository ?: return
+    if (_uiState.value.isBusy) return
+    viewModelScope.launch {
+      _uiState.update { it.copy(isBusy = true, error = null, feedbackMessage = null) }
+      val status = _uiState.value.status
+      val workingPaths =
+        status?.let { (it.staged + it.unstaged + it.untracked).map { f -> f.path } }.orEmpty()
+      val findings = scanFilesForSecrets(repo.localPath, workingPaths).toMutableList()
+      if ((status?.aheadCount ?: 0) > 0) {
+        findings += scanPushDiffForSecrets(repo.localPath, status?.currentBranch ?: repo.currentBranch)
+      }
+      val unique = findings.distinctBy { it.path to (it.lineNumber ?: -1) to it.rule }
+      if (unique.isNotEmpty()) {
+        _uiState.update {
+          it.copy(
+            isBusy = false,
+            secretFindings = unique,
+            pendingSecretAction = SecretScanAction.SAVE_AND_SYNC,
+          )
+        }
+        return@launch
+      }
+      performSaveAndSyncEasy()
+    }
+  }
+
+  private suspend fun performSaveAndSyncEasy() {
+    val repo = _uiState.value.activeRepository ?: return
     val state = _uiState.value
     val msg = state.commitMessage.trim().ifBlank { "Update files via GitFlow" }
-    viewModelScope.launch {
+    run {
       _uiState.update { it.copy(isBusy = true, error = null, feedbackMessage = null) }
       val status = state.status
       val unstagedPaths =
@@ -230,7 +337,7 @@ class ChangesViewModel(private val container: AppContainer) : ViewModel() {
         val stageRes = container.gitManager.stage(repo.localPath, unstagedPaths)
         if (stageRes is AppResult.Failure) {
           _uiState.update { it.copy(isBusy = false, error = stageRes.error) }
-          return@launch
+          return
         }
       }
       val settings = container.settingsRepository.getSettings()
@@ -246,7 +353,7 @@ class ChangesViewModel(private val container: AppContainer) : ViewModel() {
         val commitRes = container.gitManager.commit(repo.localPath, msg, author)
         if (commitRes is AppResult.Failure) {
           _uiState.update { it.copy(isBusy = false, error = commitRes.error) }
-          return@launch
+          return
         }
         createdCommit = true
       }
@@ -318,26 +425,152 @@ class ChangesViewModel(private val container: AppContainer) : ViewModel() {
     val targetBranch = _uiState.value.status?.currentBranch ?: repo.currentBranch
     viewModelScope.launch {
       _uiState.update { it.copy(isBusy = true, error = null, feedbackMessage = null) }
-      val creds = container.accountRepository.getActiveCredentials()
-      when (
-        val res =
-          container.gitManager.push(
-            repoPath = repo.localPath,
-            branch = targetBranch,
-            credentials = creds,
+      val findings = scanPushDiffForSecrets(repo.localPath, targetBranch)
+      if (findings.isNotEmpty()) {
+        _uiState.update {
+          it.copy(
+            isBusy = false,
+            secretFindings = findings,
+            pendingSecretAction = SecretScanAction.PUSH,
           )
-      ) {
+        }
+        return@launch
+      }
+      performPushCurrentBranch()
+    }
+  }
+
+  private suspend fun performPushCurrentBranch() {
+    val repo = _uiState.value.activeRepository ?: return
+    val targetBranch = _uiState.value.status?.currentBranch ?: repo.currentBranch
+    _uiState.update { it.copy(isBusy = true, error = null, feedbackMessage = null) }
+    val creds = container.accountRepository.getActiveCredentials()
+    when (
+      val res =
+        container.gitManager.push(
+          repoPath = repo.localPath,
+          branch = targetBranch,
+          credentials = creds,
+        )
+    ) {
+      is AppResult.Success -> {
+        container.catalogRepository.upsertRepository(repo.copy(lastSyncedAt = System.currentTimeMillis()))
+        container.notifyRepositoryChanged(repo.id)
+        _uiState.update {
+          it.copy(isBusy = false, feedbackMessage = "Pushed '$targetBranch' to remote.")
+        }
+      }
+      is AppResult.Failure -> _uiState.update { it.copy(isBusy = false, error = res.error) }
+    }
+    refreshActiveStatus()
+  }
+
+  fun confirmSecretScanProceed() {
+    val action = _uiState.value.pendingSecretAction ?: return
+    _uiState.update { it.copy(secretFindings = emptyList(), pendingSecretAction = null) }
+    viewModelScope.launch {
+      when (action) {
+        SecretScanAction.COMMIT_STAGED -> performCommitStaged()
+        SecretScanAction.SAVE_AND_SYNC -> performSaveAndSyncEasy()
+        SecretScanAction.PUSH -> performPushCurrentBranch()
+      }
+    }
+  }
+
+  fun dismissSecretScan() {
+    _uiState.update { it.copy(secretFindings = emptyList(), pendingSecretAction = null) }
+  }
+
+  fun stashSave(message: String?) {
+    val repo = _uiState.value.activeRepository ?: return
+    viewModelScope.launch {
+      _uiState.update { it.copy(isBusy = true, error = null, feedbackMessage = null) }
+      when (val res = container.gitManager.stashSave(repo.localPath, message)) {
         is AppResult.Success -> {
-          container.catalogRepository.upsertRepository(repo.copy(lastSyncedAt = System.currentTimeMillis()))
-          container.notifyRepositoryChanged(repo.id)
+          val savedStash = res.data
+          if (savedStash != null) container.notifyRepositoryChanged(repo.id)
           _uiState.update {
-            it.copy(isBusy = false, feedbackMessage = "Pushed '$targetBranch' to remote.")
+            it.copy(
+              isBusy = false,
+              feedbackMessage =
+                if (savedStash != null) "Saved stash: ${savedStash.message}" else "Nothing to stash.",
+            )
           }
+          refreshActiveStatus()
         }
         is AppResult.Failure -> _uiState.update { it.copy(isBusy = false, error = res.error) }
       }
-      refreshActiveStatus()
     }
+  }
+
+  fun stashPop(index: Int) = runStashOp("Popped stash@{$index}") { container.gitManager.stashPop(it, index) }
+
+  fun stashApply(index: Int) = runStashOp("Applied stash@{$index}") { container.gitManager.stashApply(it, index) }
+
+  fun stashDrop(index: Int) = runStashOp("Dropped stash@{$index}") { container.gitManager.stashDrop(it, index) }
+
+  private fun runStashOp(successMessage: String, op: suspend (String) -> AppResult<Unit>) {
+    val repo = _uiState.value.activeRepository ?: return
+    runRepoAction(successMessage) { op(repo.localPath) }
+  }
+
+  fun inspectStash(index: Int) {
+    val repo = _uiState.value.activeRepository ?: return
+    viewModelScope.launch {
+      when (val res = container.gitManager.getCommitDiff(repo.localPath, "stash@{$index}")) {
+        is AppResult.Success ->
+          _uiState.update { it.copy(stashDiff = res.data, stashDiffTitle = "stash@{$index}") }
+        is AppResult.Failure -> _uiState.update { it.copy(error = res.error) }
+      }
+    }
+  }
+
+  fun closeStashDiff() {
+    _uiState.update { it.copy(stashDiff = null, stashDiffTitle = null) }
+  }
+
+  private fun scanFilesForSecrets(repoPath: String, paths: List<String>): List<SecretFinding> {
+    if (paths.isEmpty()) return emptyList()
+    val root = File(repoPath)
+    val findings = mutableListOf<SecretFinding>()
+    for (path in paths.distinct().take(150)) {
+      val sensitive = SecretScanner.isSensitiveFile(path)
+      val file = runCatching { PathSafety.resolveSafe(root, path) }.getOrNull()
+      if (file == null || !file.exists() || !file.isFile) {
+        if (sensitive) findings.add(sensitivePathFinding(path))
+        continue
+      }
+      if (file.length() > 512_000L) {
+        if (sensitive) findings.add(sensitivePathFinding(path))
+        continue
+      }
+      val content = runCatching { file.readText() }.getOrNull() ?: continue
+      findings.addAll(SecretScanner.scanFile(path, content))
+    }
+    return findings
+  }
+
+  private fun sensitivePathFinding(path: String): SecretFinding =
+    SecretFinding(
+      path = path,
+      rule = "Sensitive File",
+      message = "Sensitive configuration or key file",
+      preview = "File path: $path",
+    )
+
+  private suspend fun scanPushDiffForSecrets(repoPath: String, branch: String): List<SecretFinding> {
+    val diff =
+      (container.gitManager.getPushDiff(repoPath, branch) as? AppResult.Success)?.data
+        ?: return emptyList()
+    val findings = mutableListOf<SecretFinding>()
+    for (file in diff.files) {
+      if (file.isBinary) continue
+      val added =
+        file.hunks.flatMap { it.lines }.filter { it.type == DiffLineType.ADDED }.map { it.content }
+      if (added.isEmpty()) continue
+      findings.addAll(SecretScanner.scanAddedLines(file.filePath, added))
+    }
+    return findings
   }
 
   fun pullAndRetry() {

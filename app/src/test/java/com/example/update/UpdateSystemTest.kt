@@ -41,6 +41,7 @@ class UpdateSystemTest {
       currentVersionCode = 10100,
       currentVersionName = "1.1.0",
       releaseApiUrl = server.url("/repos/BestoLK/GitFlow-Release/releases/latest").toString(),
+      releasesApiUrl = server.url("/repos/BestoLK/GitFlow-Release/releases?per_page=30").toString(),
     )
 
   private fun client() =
@@ -266,6 +267,102 @@ class UpdateSystemTest {
     val missingApk = client().fetchLatestRelease(config())
     assertTrue(missingApk is AppResult.Failure)
     assertEquals("No APK Asset Found", (missingApk as AppResult.Failure).error.title)
+  }
+
+  @Test
+  fun betaChannelSelectsHighestPrereleaseFromReleasesList() = runBlocking {
+    val stableSha = "c".repeat(64)
+    val preSha = "d".repeat(64)
+    server.enqueue(
+      MockResponse()
+        .setResponseCode(200)
+        .setBody(
+          """
+          [
+            {
+              "tag_name": "v1.2.0",
+              "name": "GitFlow v1.2.0",
+              "body": "versionCode: 10200\nSHA-256: $stableSha",
+              "draft": false,
+              "prerelease": false,
+              "published_at": "2026-12-01T10:00:00Z",
+              "assets": [
+                {
+                  "name": "GitFlow-v1.2.0.apk",
+                  "size": 100,
+                  "digest": "sha256:$stableSha",
+                  "browser_download_url": "https://github.com/BestoLK/GitFlow-Release/releases/download/v1.2.0/GitFlow-v1.2.0.apk"
+                }
+              ]
+            },
+            {
+              "tag_name": "v1.3.0-beta.1",
+              "name": "GitFlow v1.3.0-beta.1",
+              "body": "versionCode: 10300\nSHA-256: $preSha",
+              "draft": false,
+              "prerelease": true,
+              "published_at": "2026-12-20T10:00:00Z",
+              "assets": [
+                {
+                  "name": "GitFlow-v1.3.0-beta.1.apk",
+                  "size": 110,
+                  "digest": "sha256:$preSha",
+                  "browser_download_url": "https://github.com/BestoLK/GitFlow-Release/releases/download/v1.3.0-beta.1/GitFlow-v1.3.0-beta.1.apk"
+                }
+              ]
+            }
+          ]
+          """.trimIndent()
+        )
+    )
+    val result = client().fetchLatestRelease(config(), includePrereleases = true)
+    assertTrue(result is AppResult.Success)
+    val release = (result as AppResult.Success).data
+    assertEquals(10300, release.versionCode)
+    assertTrue(release.isPrerelease)
+    assertEquals("GitFlow-v1.3.0-beta.1.apk", release.apkAssetName)
+    assertTrue(server.takeRequest().path!!.contains("/releases?"))
+  }
+
+  @Test
+  fun betaChannelSkipsPrereleaseWithoutAsset() = runBlocking {
+    val stableSha = "e".repeat(64)
+    server.enqueue(
+      MockResponse()
+        .setResponseCode(200)
+        .setBody(
+          """
+          [
+            {
+              "tag_name": "v1.4.0-beta.1",
+              "name": "GitFlow v1.4.0-beta.1",
+              "body": "versionCode: 10400",
+              "prerelease": true,
+              "assets": []
+            },
+            {
+              "tag_name": "v1.2.0",
+              "name": "GitFlow v1.2.0",
+              "body": "versionCode: 10200\nSHA-256: $stableSha",
+              "prerelease": false,
+              "assets": [
+                {
+                  "name": "GitFlow-v1.2.0.apk",
+                  "size": 100,
+                  "digest": "sha256:$stableSha",
+                  "browser_download_url": "https://github.com/BestoLK/GitFlow-Release/releases/download/v1.2.0/GitFlow-v1.2.0.apk"
+                }
+              ]
+            }
+          ]
+          """.trimIndent()
+        )
+    )
+    val result = client().fetchLatestRelease(config(), includePrereleases = true)
+    assertTrue(result is AppResult.Success)
+    val release = (result as AppResult.Success).data
+    assertEquals(10200, release.versionCode)
+    assertFalse(release.isPrerelease)
   }
 
   @Test

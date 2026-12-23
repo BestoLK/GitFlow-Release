@@ -8,7 +8,7 @@ com.example/
 │   ├── common/          # AppDispatchers, AppResult, GitFlowError user-friendly mapper
 │   ├── database/        # Room entities, DAOs, GitFlowDatabase (metadata only)
 │   ├── network/         # OkHttp (header-redacting) & Retrofit factories
-│   ├── security/        # Android Keystore AES-256-GCM CredentialVault, PathSafety
+│   ├── security/        # CredentialVault, PathSafety, SecretScanner
 │   ├── filesystem/      # FileOperations, SafImportManager (SAF recursive tree import)
 │   └── designsystem/    # GitFlowTheme (Space Grotesk, Inter, JetBrains Mono), DiffFileCard, CommitGraphRail
 ├── domain/
@@ -21,6 +21,7 @@ com.example/
 │   └── update/          # UpdateApiClient, UpdateRepositoryImpl, ApkVerifier, UpdateCheckWorker, UpdateScheduler, UpdateInstaller, UpdateNotificationHelper
 ├── ai/
 │   ├── providers/       # AIProvider interface + OpenAICompatibleProvider, AnthropicProvider, GeminiProvider
+│   ├── generation/      # AIWritingAssistant (commit messages, PR descriptions, diff prompt text)
 │   ├── permissions/     # AIToolPermissionManager (3 tiers, secret blocking, prompt-injection defense)
 │   ├── tools/           # GitToolRegistry (18 read-only, write, and sensitive tools)
 │   └── conversation/    # AIConversationOrchestrator (streaming + explicit approval loop)

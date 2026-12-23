@@ -10,10 +10,13 @@ import com.example.domain.models.DiffLine
 import com.example.domain.models.DiffLineType
 import com.example.domain.models.FileChangeType
 import com.example.domain.models.FileDiff
+import com.example.domain.models.GitBlameLine
 import com.example.domain.models.GitBranch
 import com.example.domain.models.GitCommit
 import com.example.domain.models.GitDiff
+import com.example.domain.models.GitReflogEntry
 import com.example.domain.models.GitRemote
+import com.example.domain.models.GitStash
 import com.example.domain.models.GitStatus
 import com.example.domain.models.GitTag
 import com.example.domain.models.MergeConflictFile
@@ -49,11 +52,14 @@ import org.eclipse.jgit.lib.ProgressMonitor
 import org.eclipse.jgit.lib.RebaseTodoLine
 import org.eclipse.jgit.lib.RepositoryState
 import org.eclipse.jgit.revwalk.RevCommit
+import org.eclipse.jgit.revwalk.RevSort
+import org.eclipse.jgit.revwalk.RevTree
 import org.eclipse.jgit.revwalk.RevWalk
 import org.eclipse.jgit.transport.RefSpec
 import org.eclipse.jgit.transport.RemoteRefUpdate
 import org.eclipse.jgit.transport.URIish
 import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider
+import org.eclipse.jgit.treewalk.AbstractTreeIterator
 import org.eclipse.jgit.treewalk.CanonicalTreeParser
 import org.eclipse.jgit.treewalk.EmptyTreeIterator
 import org.eclipse.jgit.treewalk.FileTreeIterator
@@ -792,6 +798,245 @@ class JGitRepositoryManager(
       }.toAppResult("Load history")
     }
 
+  override suspend fun getFileHistory(
+    repoPath: String,
+    filePath: String,
+    limit: Int,
+  ): AppResult<List<GitCommit>> =
+    withContext(dispatchers.io) {
+      runCatching {
+        openGit(repoPath).use { git ->
+          val repo = git.repository
+          val headId = repo.resolve(Constants.HEAD) ?: return@runCatching emptyList()
+          RevWalk(repo).use { walk ->
+            walk.markStart(walk.parseCommit(headId))
+            walk.sort(RevSort.TOPO)
+            var currentPath = filePath
+            val result = mutableListOf<GitCommit>()
+            for (commit in walk) {
+              val blobId = resolveBlobId(repo, commit.tree, currentPath) ?: continue
+              val parentBlobs = commit.parents.map { resolveBlobId(repo, it.tree, currentPath) }
+              val changed = commit.parentCount == 0 || parentBlobs.any { it != blobId }
+              if (!changed) continue
+              result.add(commit.toDomain(emptyList()))
+              // Follow pure renames: if the path did not exist in the parent, locate the same
+              // blob under its previous name so older commits keep matching.
+              if (commit.parentCount == 1 && parentBlobs[0] == null) {
+                val oldPath = findPathByBlobId(repo, commit.getParent(0).tree, blobId)
+                if (oldPath != null) currentPath = oldPath
+              }
+              if (result.size >= limit) break
+            }
+            result
+          }
+        }
+      }.toAppResult("File history")
+    }
+
+  override suspend fun blame(repoPath: String, filePath: String): AppResult<List<GitBlameLine>> =
+    withContext(dispatchers.io) {
+      runCatching {
+        openGit(repoPath).use { git ->
+          val repo = git.repository
+          if (repo.resolve(Constants.HEAD) == null) return@runCatching emptyList()
+          val result = git.blame().setFilePath(filePath).setFollowFileRenames(true).call()
+          result.computeAll()
+          val raw = result.resultContents
+          val lines = mutableListOf<GitBlameLine>()
+          for (i in 0 until raw.size()) {
+            val commit = result.getSourceCommit(i)
+            val author = result.getSourceAuthor(i)
+            lines.add(
+              GitBlameLine(
+                lineNumber = i + 1,
+                content = raw.getString(i),
+                commitSha = commit.name,
+                shortSha = commit.name.take(7),
+                authorName = author?.name ?: commit.authorIdent.name,
+                authorEmail = author?.emailAddress ?: commit.authorIdent.emailAddress,
+                timestampMillis = commit.commitTime.toLong() * 1000L,
+                summary = commit.shortMessage,
+                sourceLine = result.getSourceLine(i),
+              )
+            )
+          }
+          lines
+        }
+      }.toAppResult("Blame")
+    }
+
+  override suspend fun getReflog(repoPath: String, limit: Int): AppResult<List<GitReflogEntry>> =
+    withContext(dispatchers.io) {
+      runCatching {
+        openGit(repoPath).use { git ->
+          git
+            .reflog()
+            .setRef(Constants.HEAD)
+            .call()
+            .take(limit)
+            .mapIndexed { idx, entry ->
+              val who = entry.who
+              val newSha = entry.newId?.name ?: ObjectId.zeroId().name
+              GitReflogEntry(
+                index = idx,
+                oldSha = entry.oldId?.name ?: ObjectId.zeroId().name,
+                newSha = newSha,
+                shortNewSha = newSha.take(7),
+                comment = entry.comment ?: "",
+                authorName = who?.name ?: "",
+                timestampMillis = who?.whenAsInstant?.toEpochMilli() ?: 0L,
+              )
+            }
+        }
+      }.toAppResult("Load reflog")
+    }
+
+  override suspend fun stashList(repoPath: String): AppResult<List<GitStash>> =
+    withContext(dispatchers.io) {
+      runCatching {
+        openGit(repoPath).use { git ->
+          git.stashList().call().mapIndexed { idx, commit -> commit.toStash(idx) }
+        }
+      }.toAppResult("List stashes")
+    }
+
+  override suspend fun stashSave(
+    repoPath: String,
+    message: String?,
+    includeUntracked: Boolean,
+  ): AppResult<GitStash?> =
+    withContext(dispatchers.io) {
+      runCatching {
+        openGit(repoPath).use { git ->
+          val cmd = git.stashCreate().setIncludeUntracked(includeUntracked)
+          val clean = message?.trim().orEmpty()
+          if (clean.isNotEmpty()) {
+            // MessageFormat treats single quotes specially.
+            val safe = clean.replace("'", "''")
+            cmd.setIndexMessage("index on {0}: $safe")
+            cmd.setWorkingDirectoryMessage("On {0}: $safe")
+          }
+          val created = cmd.call() ?: return@runCatching null
+          val list = git.stashList().call().toList()
+          val idx = list.indexOfFirst { it.name == created.name }.coerceAtLeast(0)
+          (list.getOrNull(idx) ?: created).toStash(idx)
+        }
+      }.toAppResult("Save stash")
+    }
+
+  override suspend fun stashApply(repoPath: String, index: Int): AppResult<Unit> =
+    withContext(dispatchers.io) {
+      runCatching {
+        openGit(repoPath).use { git ->
+          git.stashApply().setStashRef("stash@{$index}").call()
+          Unit
+        }
+      }.toAppResult("Apply stash")
+    }
+
+  override suspend fun stashPop(repoPath: String, index: Int): AppResult<Unit> =
+    withContext(dispatchers.io) {
+      runCatching {
+        openGit(repoPath).use { git ->
+          git.stashApply().setStashRef("stash@{$index}").call()
+          git.stashDrop().setStashRef(index).call()
+          Unit
+        }
+      }.toAppResult("Pop stash")
+    }
+
+  override suspend fun stashDrop(repoPath: String, index: Int): AppResult<Unit> =
+    withContext(dispatchers.io) {
+      runCatching {
+        openGit(repoPath).use { git ->
+          git.stashDrop().setStashRef(index).call()
+          Unit
+        }
+      }.toAppResult("Drop stash")
+    }
+
+  override suspend fun getDiffBetween(
+    repoPath: String,
+    fromRef: String?,
+    toRef: String,
+  ): AppResult<GitDiff> =
+    withContext(dispatchers.io) {
+      runCatching {
+        openGit(repoPath).use { git ->
+          val repo = git.repository
+          val toId = resolveAnyRef(repo, toRef) ?: error("Ref not found: $toRef")
+          val fromId =
+            if (fromRef.isNullOrBlank()) {
+              null
+            } else {
+              resolveAnyRef(repo, fromRef) ?: error("Ref not found: $fromRef")
+            }
+          RevWalk(repo).use { rw ->
+            val toCommit = rw.parseCommit(toId)
+            val newTreeIter =
+              CanonicalTreeParser().apply {
+                repo.newObjectReader().use { reset(it, toCommit.tree.id) }
+              }
+            val oldTreeIter: AbstractTreeIterator =
+              if (fromId != null) {
+                val fromCommit = rw.parseCommit(fromId)
+                CanonicalTreeParser().apply {
+                  repo.newObjectReader().use { reset(it, fromCommit.tree.id) }
+                }
+              } else {
+                EmptyTreeIterator()
+              }
+            val out = ByteArrayOutputStream()
+            DiffFormatter(out).use { formatter ->
+              formatter.setRepository(repo)
+              formatter.format(oldTreeIter, newTreeIter)
+            }
+            DiffParser.parse(out.toString(StandardCharsets.UTF_8), isStaged = false)
+          }
+        }
+      }.toAppResult("Compare refs")
+    }
+
+  override suspend fun getPushDiff(repoPath: String, branch: String): AppResult<GitDiff> =
+    withContext(dispatchers.io) {
+      runCatching {
+        openGit(repoPath).use { git ->
+          val repo = git.repository
+          val headId = repo.resolve(Constants.HEAD) ?: error("No commits yet")
+          val remoteNames = runCatching { repo.config.getSubsections("remote") }.getOrNull().orEmpty()
+          val candidates = buildList {
+            add("refs/remotes/origin/$branch")
+            remoteNames.forEach { add("refs/remotes/$it/$branch") }
+          }
+          val upstreamId = candidates.firstNotNullOfOrNull { runCatching { repo.resolve(it) }.getOrNull() }
+          RevWalk(repo).use { rw ->
+            val headCommit = rw.parseCommit(headId)
+            val fromId =
+              upstreamId ?: headCommit.parents.firstOrNull()?.id
+            val newTreeIter =
+              CanonicalTreeParser().apply {
+                repo.newObjectReader().use { reset(it, headCommit.tree.id) }
+              }
+            val oldTreeIter: AbstractTreeIterator =
+              if (fromId != null) {
+                val fromCommit = rw.parseCommit(fromId)
+                CanonicalTreeParser().apply {
+                  repo.newObjectReader().use { reset(it, fromCommit.tree.id) }
+                }
+              } else {
+                EmptyTreeIterator()
+              }
+            val out = ByteArrayOutputStream()
+            DiffFormatter(out).use { formatter ->
+              formatter.setRepository(repo)
+              formatter.format(oldTreeIter, newTreeIter)
+            }
+            DiffParser.parse(out.toString(StandardCharsets.UTF_8), isStaged = false)
+          }
+        }
+      }.toAppResult("Push diff")
+    }
+
   override suspend fun getDiff(
     repoPath: String,
     path: String?,
@@ -1049,6 +1294,54 @@ class JGitRepositoryManager(
         }
       }.toAppResult("Update Git config")
     }
+
+  private fun RevCommit.toStash(index: Int): GitStash {
+    val msg = shortMessage
+    val branch = Regex("""^(?:WIP on|On|index on) ([^:]+):""").find(msg)?.groupValues?.get(1)
+    return GitStash(
+      index = index,
+      ref = "stash@{$index}",
+      message = msg,
+      branch = branch,
+      timestampMillis = commitTime.toLong() * 1000L,
+      shortSha = name.take(7),
+    )
+  }
+
+  private fun resolveBlobId(repo: org.eclipse.jgit.lib.Repository, tree: RevTree, path: String): ObjectId? {
+    val walk = TreeWalk.forPath(repo, path, tree) ?: return null
+    return try {
+      if (walk.isSubtree) null else walk.getObjectId(0)
+    } finally {
+      walk.close()
+    }
+  }
+
+  private fun findPathByBlobId(repo: org.eclipse.jgit.lib.Repository, tree: RevTree, blobId: ObjectId): String? {
+    TreeWalk(repo).use { walk ->
+      walk.addTree(tree)
+      walk.isRecursive = true
+      while (walk.next()) {
+        if (!walk.isSubtree && walk.getObjectId(0) == blobId) return walk.pathString
+      }
+    }
+    return null
+  }
+
+  private fun resolveAnyRef(repo: org.eclipse.jgit.lib.Repository, ref: String): ObjectId? {
+    val trimmed = ref.trim()
+    if (trimmed.isEmpty()) return null
+    val candidates =
+      listOf(
+        trimmed,
+        "refs/remotes/origin/$trimmed",
+        "refs/heads/$trimmed",
+        "refs/tags/$trimmed",
+      )
+    return candidates.firstNotNullOfOrNull { candidate ->
+      runCatching { repo.resolve(candidate) }.getOrNull()
+    }
+  }
 
   private fun openGit(repoPath: String): Git = Git.open(File(repoPath))
 

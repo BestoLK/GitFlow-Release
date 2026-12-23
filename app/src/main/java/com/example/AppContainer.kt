@@ -2,6 +2,7 @@ package com.example
 
 import android.content.Context
 import com.example.ai.conversation.AIConversationOrchestrator
+import com.example.ai.generation.AIWritingAssistant
 import com.example.ai.permissions.AIToolPermissionManager
 import com.example.ai.providers.AIProviderFactory
 import com.example.ai.tools.GitToolRegistry
@@ -96,6 +97,12 @@ class AppContainer(context: Context) {
     )
 
   val aiProviderFactory = AIProviderFactory(okHttpClient, dispatchers)
+  val aiWritingAssistant =
+    AIWritingAssistant(
+      providerFactory = aiProviderFactory,
+      aiConfigRepository = aiConfigRepository,
+      settingsRepository = settingsRepository,
+    )
   val aiPermissionManager = AIToolPermissionManager()
   val gitToolRegistry =
     GitToolRegistry(

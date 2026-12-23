@@ -2,10 +2,13 @@ package com.example.domain.repositories
 
 import com.example.core.common.AppResult
 import com.example.domain.models.DiffHunk
+import com.example.domain.models.GitBlameLine
 import com.example.domain.models.GitBranch
 import com.example.domain.models.GitCommit
 import com.example.domain.models.GitDiff
+import com.example.domain.models.GitReflogEntry
 import com.example.domain.models.GitRemote
+import com.example.domain.models.GitStash
 import com.example.domain.models.GitStatus
 import com.example.domain.models.GitTag
 import com.example.domain.models.MergeConflictFile
@@ -113,6 +116,40 @@ interface GitRepositoryManager {
   ): AppResult<Unit>
 
   suspend fun getHistory(repoPath: String, limit: Int = 100): AppResult<List<GitCommit>>
+
+  suspend fun getFileHistory(
+    repoPath: String,
+    filePath: String,
+    limit: Int = 100,
+  ): AppResult<List<GitCommit>>
+
+  suspend fun blame(repoPath: String, filePath: String): AppResult<List<GitBlameLine>>
+
+  suspend fun getReflog(repoPath: String, limit: Int = 50): AppResult<List<GitReflogEntry>>
+
+  suspend fun stashList(repoPath: String): AppResult<List<GitStash>>
+
+  suspend fun stashSave(
+    repoPath: String,
+    message: String? = null,
+    includeUntracked: Boolean = true,
+  ): AppResult<GitStash?>
+
+  suspend fun stashApply(repoPath: String, index: Int = 0): AppResult<Unit>
+
+  suspend fun stashPop(repoPath: String, index: Int = 0): AppResult<Unit>
+
+  suspend fun stashDrop(repoPath: String, index: Int = 0): AppResult<Unit>
+
+  /** Diff between two refs (tree-to-tree). A null/blank [fromRef] diffs against the empty tree. */
+  suspend fun getDiffBetween(
+    repoPath: String,
+    fromRef: String?,
+    toRef: String,
+  ): AppResult<GitDiff>
+
+  /** Diff of commits that would be pushed for [branch] (upstream..HEAD, or last commit). */
+  suspend fun getPushDiff(repoPath: String, branch: String): AppResult<GitDiff>
 
   suspend fun getDiff(
     repoPath: String,

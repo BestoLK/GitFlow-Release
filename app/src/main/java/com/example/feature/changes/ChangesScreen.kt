@@ -4,6 +4,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +24,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddCircleOutline
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.CreateNewFolder
@@ -29,8 +32,10 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -68,6 +73,9 @@ import com.example.core.designsystem.GitFlowPalette
 import com.example.core.designsystem.GitFlowPanel
 import com.example.core.designsystem.ImportRootFolderOption
 import com.example.domain.models.ChangedFile
+import com.example.domain.models.GitStash
+import java.text.DateFormat
+import java.util.Date
 
 @Composable
 fun ChangesScreen(
@@ -84,6 +92,8 @@ fun ChangesScreen(
   var repoPickerExpanded by remember { mutableStateOf(false) }
   var pendingUndoFile by remember { mutableStateOf<ChangedFile?>(null) }
   var showStagedDiff by remember { mutableStateOf(false) }
+  var showStashDialog by remember { mutableStateOf(false) }
+  var pendingDropStash by remember { mutableStateOf<GitStash?>(null) }
 
   DisposableEffect(Unit) {
     onDispose { viewModel.dismissMessages() }
@@ -278,6 +288,20 @@ fun ChangesScreen(
             minLines = 2,
             maxLines = 4,
           )
+          Spacer(Modifier.height(6.dp))
+          OutlinedButton(
+            onClick = { viewModel.generateCommitMessage() },
+            enabled = !state.isBusy && !state.isGeneratingCommitMessage,
+            modifier = Modifier.testTag("generate_commit_message_btn"),
+          ) {
+            if (state.isGeneratingCommitMessage) {
+              Text("Writing commit message...")
+            } else {
+              Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(6.dp))
+              Text("AI Commit Message")
+            }
+          }
           if (state.advancedMode) {
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -351,6 +375,75 @@ fun ChangesScreen(
               ) {
                 val ahead = status?.aheadCount ?: 0
                 Text(if (ahead > 0) "Push ($ahead)" else "Push")
+              }
+            }
+          }
+        }
+      }
+
+      // Stash panel
+      item {
+        GitFlowPanel(modifier = Modifier.fillMaxWidth()) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text("Stash (${state.stashes.size})", style = MaterialTheme.typography.titleMedium)
+              Text(
+                "Park uncommitted work and bring it back later.",
+                style = MaterialTheme.typography.labelSmall,
+                color = ext.textMuted,
+              )
+            }
+            Button(
+              onClick = { showStashDialog = true },
+              enabled = !state.isBusy && (status?.totalPendingCount ?: 0) > 0,
+              modifier = Modifier.testTag("stash_changes_btn"),
+            ) {
+              Text("Stash Changes")
+            }
+          }
+          if (state.stashes.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            state.stashes.forEach { stash ->
+              GitFlowPanel(
+                elevated = true,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+              ) {
+                Text(stash.message, style = MaterialTheme.typography.bodyMedium)
+                Text(
+                  text = buildString {
+                    append(stash.ref)
+                    if (!stash.branch.isNullOrBlank()) append(" · ${stash.branch}")
+                    if (stash.timestampMillis > 0L) append(" · ${formatStashTime(stash.timestampMillis)}")
+                  },
+                  style = MaterialTheme.typography.labelSmall,
+                  color = ext.textMuted,
+                )
+                Spacer(Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                  TextButton(
+                    onClick = { viewModel.stashPop(stash.index) },
+                    enabled = !state.isBusy,
+                    modifier = Modifier.testTag("stash_pop_${stash.index}"),
+                  ) { Text("Pop") }
+                  TextButton(
+                    onClick = { viewModel.stashApply(stash.index) },
+                    enabled = !state.isBusy,
+                    modifier = Modifier.testTag("stash_apply_${stash.index}"),
+                  ) { Text("Apply") }
+                  TextButton(
+                    onClick = { viewModel.inspectStash(stash.index) },
+                    modifier = Modifier.testTag("stash_view_${stash.index}"),
+                  ) { Text("View") }
+                  TextButton(
+                    onClick = { pendingDropStash = stash },
+                    enabled = !state.isBusy,
+                    modifier = Modifier.testTag("stash_drop_${stash.index}"),
+                  ) { Text("Drop", color = ext.removed) }
+                }
               }
             }
           }
@@ -560,6 +653,151 @@ fun ChangesScreen(
       },
     )
   }
+
+  if (showStashDialog) {
+    var stashMessage by remember { mutableStateOf("") }
+    AlertDialog(
+      onDismissRequest = { showStashDialog = false },
+      title = { Text("Stash Changes") },
+      text = {
+        Column {
+          Text(
+            "Saves tracked and untracked changes (including staged ones) into a stash and cleans the working tree.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = ext.textMuted,
+          )
+          Spacer(Modifier.height(8.dp))
+          OutlinedTextField(
+            value = stashMessage,
+            onValueChange = { stashMessage = it },
+            label = { Text("Stash message (optional)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("stash_message_input"),
+          )
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            showStashDialog = false
+            viewModel.stashSave(stashMessage)
+          },
+          modifier = Modifier.testTag("stash_confirm_btn"),
+        ) {
+          Text("Stash")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showStashDialog = false }) { Text("Cancel") }
+      },
+    )
+  }
+
+  pendingDropStash?.let { stash ->
+    DestructiveConfirmDialog(
+      title = "Drop ${stash.ref}?",
+      consequence = "This permanently deletes the stash '${stash.message}'.",
+      confirmLabel = "Drop Stash",
+      onConfirm = {
+        viewModel.stashDrop(stash.index)
+        pendingDropStash = null
+      },
+      onDismiss = { pendingDropStash = null },
+    )
+  }
+
+  state.stashDiff?.let { stashDiff ->
+    AlertDialog(
+      onDismissRequest = { viewModel.closeStashDiff() },
+      title = { Text("Stash ${state.stashDiffTitle.orEmpty()}") },
+      text = {
+        LazyColumn(
+          modifier = Modifier.heightIn(max = 380.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          if (stashDiff.files.isEmpty()) {
+            item { Text("This stash contains no textual changes.") }
+          }
+          itemsIndexed(stashDiff.files, key = { idx, f -> "stashdiff_${idx}_${f.filePath}" }) { _, fileDiff ->
+            DiffFileCard(fileDiff = fileDiff, advancedMode = false)
+          }
+        }
+      },
+      confirmButton = {
+        TextButton(onClick = { viewModel.closeStashDiff() }) { Text("Close") }
+      },
+    )
+  }
+
+  if (state.secretFindings.isNotEmpty()) {
+    val action = state.pendingSecretAction
+    val confirmLabel =
+      when (action) {
+        SecretScanAction.SAVE_AND_SYNC -> "Save & Push Anyway"
+        SecretScanAction.PUSH -> "Push Anyway"
+        else -> "Commit Anyway"
+      }
+    AlertDialog(
+      onDismissRequest = { viewModel.dismissSecretScan() },
+      icon = { Icon(Icons.Filled.Warning, contentDescription = null, tint = ext.removed) },
+      title = { Text("Possible secrets detected") },
+      text = {
+        Column(
+          modifier = Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
+        ) {
+          Text(
+            "GitFlow found ${state.secretFindings.size} item(s) that may contain credentials or private keys. Make sure they are not committed or pushed to GitHub.",
+            style = MaterialTheme.typography.bodyMedium,
+          )
+          Spacer(Modifier.height(8.dp))
+          state.secretFindings.take(30).forEach { finding ->
+            GitFlowPanel(
+              elevated = true,
+              borderColor = ext.removed.copy(alpha = 0.5f),
+              modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+            ) {
+              Text(
+                text = finding.path + (finding.lineNumber?.let { ": line $it" } ?: ""),
+                style = MaterialTheme.typography.labelMedium,
+                color = ext.removed,
+              )
+              Text("${finding.rule} — ${finding.message}", style = MaterialTheme.typography.labelSmall)
+              Text(
+                finding.preview,
+                style = MaterialTheme.typography.labelSmall,
+                color = ext.textMuted,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          }
+          if (state.secretFindings.size > 30) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+              "…and ${state.secretFindings.size - 30} more.",
+              style = MaterialTheme.typography.labelSmall,
+              color = ext.textMuted,
+            )
+          }
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = { viewModel.confirmSecretScanProceed() },
+          colors = ButtonDefaults.buttonColors(containerColor = ext.removed),
+          modifier = Modifier.testTag("secret_scan_proceed_btn"),
+        ) {
+          Text(confirmLabel)
+        }
+      },
+      dismissButton = {
+        TextButton(
+          onClick = { viewModel.dismissSecretScan() },
+          modifier = Modifier.testTag("secret_scan_cancel_btn"),
+        ) { Text("Cancel") }
+      },
+    )
+  }
 }
 
 @Composable
@@ -622,3 +860,6 @@ private fun ChangedFileRow(
     }
   }
 }
+
+private fun formatStashTime(timestampMillis: Long): String =
+  DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(timestampMillis))

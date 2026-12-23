@@ -442,6 +442,7 @@ fun GitFlowApp(
         onCancelDownload = updateVm::cancelDownload,
         onInstall = updateVm::installUpdate,
         onLater = updateVm::dismissUpdateDialog,
+        onBetaChange = updateVm::setReceiveBetaUpdates,
       )
     }
   }
